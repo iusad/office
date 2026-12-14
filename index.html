@@ -1,0 +1,113 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Digital Office</title>
+<style>
+:root{--bg:#eef1f4;--card:#fff;--ink:#14263d;--mute:#5b6b80;--line:#cfd7e0;--brand:#1f4e8c;--brass:#b8892b}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1824;--card:#182536;--ink:#e8eef6;--mute:#9fb0c6;--line:#2c3d55;--brand:#4d83c9;--brass:#d6a949;color-scheme:dark}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+header,main{max-width:860px;margin:auto;padding:16px}header a{font-weight:700;font-size:1.2rem;color:var(--ink);text-decoration:none}
+h1,h2{line-height:1.2;margin:24px 0 8px}
+input,textarea,select,button{font:inherit;color:inherit;width:100%;padding:10px;margin:4px 0;border:1px solid var(--line);border-radius:6px;background:var(--card)}
+button{width:auto;background:var(--brand);border-color:var(--brand);color:#fff;cursor:pointer}
+.plate{background:var(--card);border:1px solid var(--line);border-left:6px solid var(--brass);border-radius:4px;padding:12px 16px;margin:10px 0;overflow-wrap:anywhere}
+a.plate{display:block;color:inherit;text-decoration:none}.plate a{color:inherit}.mute{color:var(--mute)}
+img{width:100%;max-height:300px;object-fit:cover;border-radius:8px}
+.msg{padding:8px 12px;margin:6px 0;border:1px solid var(--line);border-radius:8px;background:var(--card);white-space:pre-wrap;overflow-wrap:anywhere}
+.me{margin-left:15%;border-color:var(--brand)}
+</style></head><body><header><a href="#/">Digital Office</a></header><main id="app"></main>
+<script type="module">
+import config from './config.js';
+const V='https://www.gstatic.com/firebasejs/13.4.0/firebase-';
+const {initializeApp}=await import(V+'app.js');
+const {getAuth,GoogleAuthProvider,signInWithPopup,signInAnonymously,signOut}=await import(V+'auth.js');
+const {getFirestore,doc,collection,getDoc,getDocs,setDoc,updateDoc,addDoc,deleteDoc,query,where,orderBy,limit,onSnapshot,serverTimestamp}=await import(V+'firestore.js');
+const fb=initializeApp(config),auth=getAuth(fb),db=getFirestore(fb);
+await auth.authStateReady();
+
+const $=id=>document.getElementById(id),app=$('app');let stop;
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const run=f=>async e=>{e?.preventDefault();try{await f(e)}catch(x){alert(x.code==='permission-denied'?'You don’t have permission for this.':x.message)}};
+const form=(id,f)=>$(id).onsubmit=run(e=>f(Object.fromEntries(new FormData(e.target)),e.target));
+const rows=async q=>(await getDocs(q)).docs.map(d=>({id:d.id,...d.data()}));
+const isGoogle=()=>auth.currentUser&&!auth.currentUser.isAnonymous;
+const google=async()=>{if(!isGoogle())await signInWithPopup(auth,new GoogleAuthProvider())};
+
+async function home(){
+  app.innerHTML=`<h1>Your office, one link away</h1><p class="mute">Find a business and message the right desk, or open your own office.</p>
+  <input id="s" placeholder="Search offices, departments or people" aria-label="Search"><div id="list"></div>
+  <h2>Open your office</h2><form id="new"><input name="name" maxlength="80" placeholder="Office name" required><input name="slug" placeholder="Link name, e.g. sharma-traders" pattern="[a-z0-9\\-]{3,40}" required><button>Sign in with Google and open</button></form>`;
+  const all=await rows(query(collection(db,'offices'),orderBy('created','desc'),limit(100)));
+  const search=()=>{const t=$('s').value.toLowerCase();
+    $('list').innerHTML=all.filter(o=>(o.name+' '+o.bio+' '+o.keywords).toLowerCase().includes(t)).slice(0,30).map(o=>`<a class="plate" href="#/o/${esc(o.id)}"><b>${esc(o.name)}</b><br><span class="mute">${esc(o.bio)}</span></a>`).join('')||'<p class="mute">No office found.</p>'};
+  $('s').oninput=search;search();
+  form('new',async d=>{await google();const ref=doc(db,'offices',d.slug);
+    if((await getDoc(ref)).exists())throw Error('That link is taken. Try another.');
+    await setDoc(ref,{owner:auth.currentUser.uid,name:d.name,bio:'',banner:'',keywords:'',created:serverTimestamp()});
+    location.hash='#/manage/'+d.slug})}
+
+async function load(slug){
+  const s=await getDoc(doc(db,'offices',slug));if(!s.exists())throw Error('Office not found');
+  return{...s.data(),desks:await rows(collection(db,'offices',slug,'desks'))}}
+
+async function office(slug){
+  const o=await load(slug);
+  const plate=d=>`<div class="plate"><b>${esc(d.name)}</b><div class="mute">${esc(d.info)}</div>${d.phone?`<a href="tel:${esc(d.phone)}">${esc(d.phone)}</a> `:''}${d.email?`<a href="mailto:${esc(d.email)}">${esc(d.email)}</a>`:''}<br><button data-desk="${esc(d.id)}">Message</button></div>`;
+  const group=(t,h)=>{const l=o.desks.filter(d=>d.type===t);return l.length?`<h2>${h}</h2>`+l.map(plate).join(''):''};
+  app.innerHTML=`${o.banner.startsWith('data:image/')?`<img src="${esc(o.banner)}" alt="">`:''}<h1>${esc(o.name)}</h1><p>${esc(o.bio)}</p>
+  <button id="share">Copy office link</button> <a href="#/manage/${esc(slug)}">Staff sign in</a>
+  ${plate({id:'front',name:'Front desk',info:'General enquiries'})}${group('dept','Departments')}${group('person','People')}`;
+  $('share').onclick=run(async()=>{await navigator.clipboard.writeText(location.href);$('share').textContent='Link copied'});
+  app.querySelectorAll('[data-desk]').forEach(b=>b.onclick=run(async()=>{
+    if(!auth.currentUser)await signInAnonymously(auth);
+    const desk=b.dataset.desk,uid=auth.currentUser.uid,id=`${slug}_${desk}_${uid}`;
+    let known;try{known=localStorage.getItem(id)}catch{}
+    if(!known){const name=prompt('Your name (add a phone or email if you want a call back)');if(!name)return;
+      await setDoc(doc(db,'threads',id),{office:slug,desk,visitor:uid,name:name.slice(0,40),updated:serverTimestamp()},{merge:true});
+      try{localStorage.setItem(id,'1')}catch{}}
+    chat(id)}))}
+
+function chat(id){
+  stop?.();
+  app.innerHTML=`<button id="back">Back</button><div id="log"></div><form id="send"><textarea name="body" maxlength="1000" placeholder="Message" required></textarea><button>Send</button></form>`;
+  $('back').onclick=()=>route();
+  stop=onSnapshot(query(collection(db,'threads',id,'messages'),orderBy('at'),limit(200)),s=>{
+    $('log').innerHTML=s.docs.map(d=>d.data()).map(m=>`<div class="msg ${m.from===auth.currentUser.uid?'me':''}">${esc(m.body)}<br><small class="mute">${m.at?m.at.toDate().toLocaleString():'Sending'}</small></div>`).join('')},e=>alert(e.message));
+  form('send',async(d,f)=>{f.reset();
+    await addDoc(collection(db,'threads',id,'messages'),{body:d.body,from:auth.currentUser.uid,at:serverTimestamp()});
+    await updateDoc(doc(db,'threads',id),{updated:serverTimestamp()})})}
+
+async function manage(slug){
+  if(!isGoogle()){app.innerHTML='<h1>Staff sign in</h1><button id="in">Sign in with Google</button>';
+    $('in').onclick=run(async()=>{await google();await manage(slug)});return}
+  const o=await load(slug),owner=o.owner===auth.currentUser.uid,threads=collection(db,'threads');
+  let list=[];
+  if(owner)list=await rows(query(threads,where('office','==',slug)));
+  else{const mine=await rows(query(collection(db,'offices',slug,'staff'),where('email','==',auth.currentUser.email)));
+    for(const s of mine)list.push(...await rows(query(threads,where('office','==',slug),where('desk','==',s.id))))}
+  list.sort((a,b)=>(b.updated?.seconds||0)-(a.updated?.seconds||0));
+  const deskName=id=>o.desks.find(d=>d.id===id)?.name||'Front desk';
+  app.innerHTML=`<h1>${esc(o.name)}</h1><a href="#/o/${esc(slug)}">View public page</a> <button id="out">Sign out</button>
+  <h2>Inbox</h2>${list.map(t=>`<div class="plate"><b>${esc(t.name)}</b> <span class="mute">${esc(deskName(t.desk))}</span><br><button data-t="${esc(t.id)}">Open chat</button></div>`).join('')||'<p class="mute">No messages for you yet.</p>'}
+  ${owner?`<h2>Profile</h2><form id="pro"><input name="name" maxlength="80" value="${esc(o.name)}" required><textarea name="bio" maxlength="300" placeholder="Short bio">${esc(o.bio)}</textarea><label>Banner<input type="file" id="img" accept="image/*"></label><button>Save profile</button></form>
+  <h2>Add a department or person</h2><form id="desk"><select name="type"><option value="dept">Department</option><option value="person">Person</option></select><input name="name" maxlength="60" placeholder="Name" required><input name="info" maxlength="100" placeholder="Head of department, or role"><input name="phone" placeholder="Phone (public)"><input name="email" type="email" placeholder="Email (public)"><input name="staff" type="email" placeholder="Staff Gmail for replying (private)"><button>Add</button></form>
+  ${o.desks.map(d=>`<div class="plate">${esc(d.name)} <button data-del="${esc(d.id)}">Remove</button></div>`).join('')}`:''}`;
+  $('out').onclick=run(async()=>{await signOut(auth);route()});
+  app.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>chat(b.dataset.t));
+  if(!owner)return;
+  const ref=doc(db,'offices',slug),words=l=>l.map(d=>d.name).join(' ').slice(0,4000);
+  form('pro',async d=>{const f=$('img').files[0];if(f)d.banner=await shrink(f);await updateDoc(ref,d);alert('Profile saved');await manage(slug)});
+  form('desk',async({staff,...d})=>{const r=await addDoc(collection(ref,'desks'),d);
+    if(staff)await setDoc(doc(ref,'staff',r.id),{email:staff.trim().toLowerCase()});
+    await updateDoc(ref,{keywords:words([...o.desks,d])});await manage(slug)});
+  app.querySelectorAll('[data-del]').forEach(b=>b.onclick=run(async()=>{if(!confirm('Remove this desk?'))return;const id=b.dataset.del;
+    await deleteDoc(doc(ref,'desks',id));await deleteDoc(doc(ref,'staff',id));
+    await updateDoc(ref,{keywords:words(o.desks.filter(d=>d.id!==id))});await manage(slug)}))}
+
+async function shrink(file){
+  const i=await createImageBitmap(file),s=Math.min(1,1000/i.width),c=document.createElement('canvas');
+  c.width=i.width*s;c.height=i.height*s;c.getContext('2d').drawImage(i,0,0,c.width,c.height);
+  const url=c.toDataURL('image/jpeg',.7);if(url.length>400000)throw Error('Image is too large. Choose a smaller one.');return url}
+
+const route=run(async()=>{stop?.();stop=null;const[,page,slug]=location.hash.split('/');
+  await(page==='o'?office(slug):page==='manage'?manage(slug):home())});
+onhashchange=route;route();
+</script></body></html>
